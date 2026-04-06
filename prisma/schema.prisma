@@ -1,0 +1,323 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User model - staff members
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  password      String
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Organization relationships
+  memberships   OrganizationMember[]
+  ownedOrgs     Organization[]       @relation("OrgOwner")
+
+  // File relationships
+  uploadedFiles File[]
+  signatures    FileSignature[]
+
+  // Invitations
+  sentInvitations    Invitation[] @relation("InvitedBy")
+
+  // Activity
+  activities    Activity[]
+
+  // Join requests
+  joinRequests  JoinRequest[]
+
+  // Folders created
+  createdFolders Folder[]
+}
+
+// Organization model
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  logo        String?
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Owner
+  ownerId     String
+  owner       User     @relation("OrgOwner", fields: [ownerId], references: [id])
+
+  // Relationships
+  members     OrganizationMember[]
+  departments Department[]
+  files       File[]
+  folders     Folder[]
+  invitations Invitation[]
+
+  // Files shared with this org
+  sharedFiles FileShare[]
+
+  // Join requests from staff
+  joinRequests JoinRequest[]
+}
+
+// Department within an organization
+model Department {
+  id             String   @id @default(cuid())
+  name           String
+  description    String?
+  createdAt      DateTime @default(now())
+
+  // Hierarchy
+  hierarchyLevel Int      @default(1) // 1 = top level, higher = lower in hierarchy
+  parentId       String?
+  parent         Department?  @relation("DepartmentHierarchy", fields: [parentId], references: [id])
+  children       Department[] @relation("DepartmentHierarchy")
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Relationships
+  members        OrganizationMember[]
+  files          File[]
+  folders        Folder[]
+
+  // Flow rules
+  allowedOutflows DepartmentFlow[] @relation("FromDepartment")
+  allowedInflows  DepartmentFlow[] @relation("ToDepartment")
+
+  @@unique([organizationId, name])
+}
+
+// Department flow rules - defines who can send to whom
+model DepartmentFlow {
+  id               String   @id @default(cuid())
+  createdAt        DateTime @default(now())
+
+  fromDepartmentId String
+  fromDepartment   Department @relation("FromDepartment", fields: [fromDepartmentId], references: [id], onDelete: Cascade)
+
+  toDepartmentId   String
+  toDepartment     Department @relation("ToDepartment", fields: [toDepartmentId], references: [id], onDelete: Cascade)
+
+  @@unique([fromDepartmentId, toDepartmentId])
+}
+
+// Folder model - contains documents that move between departments
+model Folder {
+  id              String   @id @default(cuid())
+  name            String
+  referenceNumber String   @unique // e.g., FLD-2026-0001
+  description     String?
+  status          String   @default("active") // active, archived, in_transit
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Current location
+  departmentId    String
+  department      Department   @relation(fields: [departmentId], references: [id])
+
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Creator
+  createdById     String
+  createdBy       User         @relation(fields: [createdById], references: [id])
+
+  // Relationships
+  files           File[]
+  movements       FolderMovement[]
+}
+
+// Organization membership (staff)
+model OrganizationMember {
+  id             String   @id @default(cuid())
+  role           String   @default("member") // owner, admin, member, viewer
+  joinedAt       DateTime @default(now())
+
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  departmentId   String?
+  department     Department?  @relation(fields: [departmentId], references: [id])
+
+  @@unique([userId, organizationId])
+}
+
+// File model
+model File {
+  id              String   @id @default(cuid())
+  name            String
+  originalName    String
+  referenceNumber String   @unique // e.g., DOC-2026-0001
+  subject         String?  // Subject for proper labeling/archiving
+  description     String?
+  filePath        String
+  fileSize        Int
+  fileType        String
+  mimeType        String
+  filePassword    String?  // Password protection for the file
+  isPublic        Boolean  @default(false)
+  status          String   @default("active") // active, pending, archived
+  downloadCount   Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // 24-hour tracking - when file was processed/treated
+  treatedAt       DateTime?
+  treatedById     String?
+
+  // Uploader
+  uploaderId    String
+  uploader      User     @relation(fields: [uploaderId], references: [id])
+
+  // Organization (optional)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  // Department (optional)
+  departmentId  String?
+  department    Department? @relation(fields: [departmentId], references: [id])
+
+  // Folder (optional - file can belong to a folder)
+  folderId      String?
+  folder        Folder? @relation(fields: [folderId], references: [id])
+
+  // Relationships
+  shareLinks    ShareLink[]
+  signatures    FileSignature[]
+  shares        FileShare[]
+  movements     FileMovement[]
+}
+
+// Share link for files
+model ShareLink {
+  id            String    @id @default(cuid())
+  token         String    @unique @default(cuid())
+  password      String?
+  expiresAt     DateTime?
+  maxDownloads  Int?
+  downloadCount Int       @default(0)
+  createdAt     DateTime  @default(now())
+
+  fileId        String
+  file          File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+}
+
+// File sharing between organizations
+model FileShare {
+  id             String   @id @default(cuid())
+  canDownload    Boolean  @default(true)
+  canReshare     Boolean  @default(false)
+  sharedAt       DateTime @default(now())
+
+  fileId         String
+  file           File         @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, organizationId])
+}
+
+// File signature requests
+model FileSignature {
+  id          String    @id @default(cuid())
+  status      String    @default("pending") // pending, signed, rejected
+  message     String?
+  signedAt    DateTime?
+  requestedAt DateTime  @default(now())
+  ipAddress   String?
+
+  fileId      String
+  file        File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  signerId    String
+  signer      User      @relation(fields: [signerId], references: [id])
+}
+
+// File movement tracking
+model FileMovement {
+  id              String   @id @default(cuid())
+  action          String   // created, moved, shared, downloaded, signed, archived
+  notes           String?
+  timestamp       DateTime @default(now())
+
+  fileId          String
+  file            File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  fromDepartment  String?
+  toDepartment    String?
+  performedBy     String
+}
+
+// Folder movement tracking between departments
+model FolderMovement {
+  id                String   @id @default(cuid())
+  action            String   // created, moved, received, archived
+  notes             String?
+  timestamp         DateTime @default(now())
+
+  folderId          String
+  folder            Folder   @relation(fields: [folderId], references: [id], onDelete: Cascade)
+
+  fromDepartmentId  String?
+  toDepartmentId    String?
+  performedById     String
+}
+
+// Organization invitations
+model Invitation {
+  id             String   @id @default(cuid())
+  email          String
+  role           String   @default("member")
+  token          String   @unique @default(cuid())
+  status         String   @default("pending") // pending, accepted, declined, expired
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  invitedById    String
+  invitedBy      User     @relation("InvitedBy", fields: [invitedById], references: [id])
+}
+
+// Join requests (staff requesting to join organizations)
+model JoinRequest {
+  id             String   @id @default(cuid())
+  message        String?
+  status         String   @default("pending") // pending, approved, rejected
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+}
+
+// Activity log
+model Activity {
+  id          String   @id @default(cuid())
+  action      String
+  details     String?
+  entityType  String?
+  entityId    String?
+  timestamp   DateTime @default(now())
+
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+}
